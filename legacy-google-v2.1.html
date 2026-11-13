@@ -29,6 +29,7 @@
     .field input,.field select,.field textarea,.search{width:100%;border:1px solid #ccd8e5;border-radius:8px;background:#fff;padding:9px 10px;color:var(--text);outline:none}.field textarea{min-height:72px;resize:vertical}.field input:focus,.field select:focus,.field textarea:focus,.search:focus{border-color:#5d9ee8;box-shadow:0 0 0 3px rgba(23,105,207,.08)}.field input:disabled{background:#f1f4f7;color:#75879a}
     .btn{border:0;border-radius:8px;padding:9px 12px;font-weight:900}.btn.primary{background:linear-gradient(135deg,var(--blue),var(--blue2));color:#fff}.btn.green{background:linear-gradient(135deg,#1a995f,#117445);color:#fff}.btn.ghost{background:#f4f8fb;color:#345879;border:1px solid var(--line)}.btn.red{background:var(--redbg);color:var(--red);border:1px solid #f3b9bf}.btn:disabled{opacity:.55;cursor:not-allowed}
     .actions{display:flex;justify-content:flex-end;gap:8px;margin-top:14px}.info{padding:10px 11px;border-radius:9px;font-size:10px;line-height:1.45}.info.blue{background:#eef7ff;border:1px solid #cce3fb;color:#315f8f}.info.amber{background:var(--amberbg);border:1px solid #ecd48b;color:#725311}
+    .card-head-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:flex-end}
     .toolbar{display:grid;grid-template-columns:minmax(220px,1fr) 180px 180px auto;gap:8px;padding:13px 15px;border-bottom:1px solid var(--line)}
     .table-wrap{overflow:auto}table{width:100%;border-collapse:collapse;font-size:11px;min-width:850px}th{background:#f1f5f9;color:#405a76;text-align:left;padding:9px;border-bottom:1px solid var(--line);white-space:nowrap}td{padding:9px;border-bottom:1px solid #edf1f5;vertical-align:middle}tr:hover td{background:#fafcfe}.empty{padding:28px!important;text-align:center;color:var(--muted)}
     .badge{display:inline-block;padding:4px 8px;border-radius:999px;font-size:9px;font-weight:900}.badge.green{background:var(--greenbg);color:var(--green)}.badge.red{background:var(--redbg);color:var(--red)}.badge.blue{background:#eaf3ff;color:var(--blue)}.row-btn{padding:6px 9px;border-radius:7px;border:1px solid #cbd9e7;background:#fff;color:var(--blue);font-weight:900}
@@ -138,7 +139,7 @@
           <div class="summary-card"><span>WITH MAP</span><strong id="mappedCustomers">0</strong></div>
         </div>
         <div class="card" id="customerListCard">
-          <div class="card-head"><div><div class="card-title">All Customer Details</div><div class="card-sub">Select Manage to edit information and item prices.</div></div><button class="btn ghost" onclick="loadApp()">Refresh</button></div>
+          <div class="card-head"><div><div class="card-title">All Customer Details</div><div class="card-sub">Select Manage to edit information and item prices. Excel export includes all customers, regardless of table filters.</div></div><div class="card-head-actions"><button class="btn green" id="customerExcelExportBtn" onclick="exportCustomersByLocation()" title="One worksheet per location; includes all customers">Export Excel</button><button class="btn ghost" onclick="loadApp()">Refresh</button></div></div>
           <div class="toolbar">
             <input class="search search-main" id="customerSearch" placeholder="Search name, ID, phone or address…" oninput="renderCustomerTable()">
             <select class="search" id="customerLocationFilter" onchange="renderCustomerTable()"><option value="">All locations</option></select>
@@ -180,6 +181,7 @@
   </main>
 </div>
 <div class="toast" id="toast"></div>
+<script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script>
 const API_URL="https://script.google.com/macros/s/AKfycbzIjs-cNehMxWTZs3ZPAosseGUu1nqACTPo3S4-onLLEYnEgqP6AUK7p3jwb6MaFr7H0w/exec";
@@ -859,6 +861,89 @@ function renderCustomerTable(){
       '</tr>'
     ).join("")
     :'<tr><td colspan="9" class="empty">No customers found.</td></tr>';
+}
+
+// Client-side export. Uses the full customer bootstrap list, not the current table filters.
+function exportCustomersByLocation(){
+  const customers=Array.isArray(state.customers)?state.customers:[];
+  if(!customers.length)return toast("No customer records are available to export.",true);
+  if(typeof XLSX==="undefined"){
+    return toast("Excel library unavailable. Connect to the internet and reload this page.",true);
+  }
+
+  const button=$("customerExcelExportBtn");
+  if(button){button.disabled=true;button.textContent="Exporting…";}
+  try{
+    const groups=new Map();
+    customers.forEach(customer=>{
+      const location=String(customer.locationCode||"").trim()||"UNASSIGNED";
+      if(!groups.has(location))groups.set(location,[]);
+      groups.get(location).push(customer);
+    });
+
+    const book=XLSX.utils.book_new();
+    const usedNames=new Set();
+    const headers=[
+      "Customer ID","Customer Name","Phone Number","Address",
+      "Location Code","Google Maps Link","Latitude","Longitude",
+      "Delivery Location Note","Credit Term","Status"
+    ];
+    const widths=[18,34,23,62,18,58,16,16,43,18,14];
+    const locations=[...groups.keys()].sort((a,b)=>a.localeCompare(b,undefined,{numeric:true}));
+
+    locations.forEach(location=>{
+      let base=location.replace(/[\\/:?*[\]]/g," ").trim().slice(0,31)||"UNASSIGNED";
+      let sheetName=base;
+      let counter=2;
+      while(usedNames.has(sheetName.toLowerCase())){
+        const suffix=" ("+(counter++)+")";
+        sheetName=base.slice(0,31-suffix.length)+suffix;
+      }
+      usedNames.add(sheetName.toLowerCase());
+
+      const records=groups.get(location).slice().sort((a,b)=>
+        String(a.name||"").localeCompare(String(b.name||""),undefined,{numeric:true})
+      );
+      const rows=[headers];
+      const mapLinks=[];
+      records.forEach(customer=>{
+        const original=hasMap(customer)?String(mapUrl(customer,false)||"").trim():"";
+        const link=/^https?:\/\//i.test(original)?original:"";
+        const row=[
+          String(customer.customerId??""),String(customer.name??""),
+          String(customer.phone??""),String(customer.address??""),
+          location,link,String(customer.latitude??""),
+          String(customer.longitude??""),
+          String(customer.deliveryLocationNote??""),
+          creditTermLabel(customer),bool(customer.active)?"Active":"Inactive"
+        ];
+        rows.push(row);
+        mapLinks.push(link);
+      });
+
+      const sheet=XLSX.utils.aoa_to_sheet(rows);
+      sheet["!cols"]=widths.map(w=>({wch:w}));
+      sheet["!autofilter"]={ref:"A1:K"+rows.length};
+      mapLinks.forEach((link,index)=>{
+        if(!link)return;
+        const cell=sheet["F"+(index+2)];
+        if(cell)cell.l={Target:link,Tooltip:"Open customer location in Google Maps"};
+      });
+      XLSX.utils.book_append_sheet(book,sheet,sheetName);
+    });
+
+    const today=new Date();
+    const months=["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
+    const stamp=String(today.getDate()).padStart(2,"0")+"-"+months[today.getMonth()]+"-"+today.getFullYear();
+    XLSX.writeFile(book,"BIG_BROTHER_Customers_By_Location_"+stamp+".xlsx",{compression:true});
+    toast("Excel exported: "+customers.length+" customers in "+locations.length+" location sheets."+
+      (state.liveLoaded?"":" (cached data)"));
+  }catch(error){
+    console.error("Customer Excel export failed:",error);
+    toast("Excel export failed: "+String(error&&error.message||error),true);
+  }finally{
+    if(button){button.disabled=false;button.textContent="Export Excel";}
+  }
 }
 
 function clearFilters(){
